@@ -1,0 +1,93 @@
+version: '3.8'
+
+services:
+  # 🌐 Servidor Web (Apache + PHP)
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jhuntitu_app
+    restart: unless-stopped
+    ports:
+      - "8000:80"
+    volumes:
+      - .:/var/www/html:cached
+      - ./php/conf.d:/usr/local/etc/php/conf.d
+    environment:
+      - APACHE_RUN_USER=www-data
+      - APACHE_RUN_GROUP=www-data
+      - PHP_MEMORY_LIMIT=256M
+      - PHP_MAX_EXECUTION_TIME=60
+      - PHP_OPCACHE_ENABLE=1
+      - PHP_OPCACHE_MEMORY_CONSUMPTION=128
+      - PHP_OPCACHE_MAX_ACCELERATED_FILES=10000
+      - PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+      - PHP_OPCACHE_REVALIDATE_FREQ=2
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - jhuntitu_net
+
+  # 🗄️ Base de Datos MySQL
+  db:
+    image: mysql:8.0
+    container_name: jhuntitu_db
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_DATABASE: tienda_mantas_andinas  # ✅ Nombre correcto
+      MYSQL_USER: jhuntitu_user
+      MYSQL_PASSWORD: jhuntitu_password_here
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./mysql/my.cnf:/etc/mysql/conf.d/custom.cnf
+    command: >
+      --default-authentication-plugin=mysql_native_password
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=256M
+      --innodb-buffer-pool-instances=2
+      --innodb-log-file-size=64M
+      --innodb-flush-log-at-trx-commit=2
+      --innodb-flush-method=O_DIRECT
+      --innodb-io-capacity=2000
+      --innodb-read-io-threads=4
+      --innodb-write-io-threads=4
+      --table-open-cache=4096
+      --table-definition-cache=2048
+      --tmp-table-size=32M
+      --max-heap-table-size=32M
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-psecret"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jhuntitu_net
+
+  # 🗜️ phpMyAdmin (opcional)
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin:latest
+    container_name: jhuntitu_pma
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    environment:
+      PMA_HOST: db
+      PMA_PORT: 3306
+      MYSQL_ROOT_PASSWORD: secret
+    depends_on:
+      - db
+    networks:
+      - jhuntitu_net
+
+volumes:
+  db_data:
+    driver: local
+
+networks:
+  jhuntitu_net:
+    driver: bridge
