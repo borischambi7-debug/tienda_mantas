@@ -22,7 +22,7 @@ if ($action === 'verify_otp') {
         registrarAuditoria('OTP_VERIFIED', 'usuarios', $user['id']);
         echo json_encode(['success' => true, 'msg' => '✅ Correo verificado exitosamente.']);
     } else {
-        echo json_encode(['success' => false, 'msg' => ' Código incorrecto o expirado.']);
+        echo json_encode(['success' => false, 'msg' => '❌ Código incorrecto o expirado.']);
     }
     exit;
 }
@@ -54,13 +54,11 @@ function procesarFotoPerfil($file, $userId) {
         throw new Exception('⚠️ La imagen no debe superar los 2MB.');
     }
     
-    // Crear carpeta si no existe
     $uploadDir = __DIR__ . '/../uploads/usuarios/';
     if (!is_dir($uploadDir)) {
         mkdir($uploadDir, 0755, true);
     }
     
-    // Generar nombre único seguro
     $ext = pathinfo($file['name'], PATHINFO_EXTENSION);
     $filename = $userId . '_' . bin2hex(random_bytes(8)) . '.' . $ext;
     $destination = $uploadDir . $filename;
@@ -74,38 +72,99 @@ function procesarFotoPerfil($file, $userId) {
 // 💾 Crear / Actualizar Usuario
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['create', 'update'])) {
     verifyCSRF();
-    $nombre = trim($_POST['nombre'] ?? '');
-    $email = trim($_POST['email'] ?? '');
-    $telefono = trim($_POST['telefono'] ?? '');
-    $direccion = trim($_POST['direccion'] ?? '');
+    
+    // 1. Capturar campos separados
+    $nombre           = trim($_POST['nombre'] ?? '');
+    $apellido_paterno = trim($_POST['apellido_paterno'] ?? '');
+    $apellido_materno = trim($_POST['apellido_materno'] ?? '');
+    $email            = trim($_POST['email'] ?? '');
+    $telefono         = trim($_POST['telefono'] ?? '');
+    $direccion        = trim($_POST['direccion'] ?? '');
     $persona_contacto = trim($_POST['persona_contacto'] ?? '');
-    $tipo = $_POST['tipo'] ?? 'cliente';
-    $nit_ci = trim($_POST['nit_ci'] ?? '0');
-    $sucursal_id = (isset($_POST['sucursal_id']) && (int)$_POST['sucursal_id'] > 0) ? (int)$_POST['sucursal_id'] : null;
-    $password = $_POST['password'] ?? '';
-    $estado = $_POST['estado'] ?? 'activo';
-    $id = (int)($_POST['id'] ?? 0);
+    $tipo             = $_POST['tipo'] ?? 'cliente';
+    $nit_ci           = trim($_POST['nit_ci'] ?? '0');
+    $sucursal_id      = (isset($_POST['sucursal_id']) && (int)$_POST['sucursal_id'] > 0) ? (int)$_POST['sucursal_id'] : null;
+    $password         = $_POST['password'] ?? '';
+    $estado           = $_POST['estado'] ?? 'activo';
+    $id               = (int)($_POST['id'] ?? 0);
 
-    if (empty($email) || empty($nombre)) {
-        $error = '⚠️ Nombre y correo son obligatorios.';
-    } else {
+    // 2. Normalizar: primera letra MAYÚSCULA, resto minúscula
+    $nombre           = mb_convert_case($nombre, MB_CASE_TITLE, 'UTF-8');
+    $apellido_paterno = mb_convert_case($apellido_paterno, MB_CASE_TITLE, 'UTF-8');
+    $apellido_materno = mb_convert_case($apellido_materno, MB_CASE_TITLE, 'UTF-8');
+
+    // 3. Concatenar para la BD
+    $nombre_completo = $nombre . ' ' . $apellido_paterno . ' ' . $apellido_materno;
+
+    // 4. Validaciones con mensajes ESPECÍFICOS por campo
+    if (empty($nombre) || empty($apellido_paterno) || empty($email)) {
+        $error = '⚠️ Nombre, apellido paterno y correo son obligatorios.';
+    }
+    elseif (strlen($nombre) < 2) {
+        $error = '⚠️ El nombre debe tener al menos 2 caracteres.';
+    }
+    elseif (!preg_match('/^[A-ZÁÉÍÓÚÑ][a-záéíóúñ\s]+$/', $nombre)) {
+        $error = '⚠️ El nombre debe comenzar con mayúscula y contener solo letras.';
+    }
+    elseif (strlen($apellido_paterno) < 2) {
+        $error = '⚠️ El apellido paterno debe tener al menos 2 caracteres.';
+    }
+    elseif (!preg_match('/^[A-ZÁÉÍÓÚÑ][a-záéíóúñ\s]+$/', $apellido_paterno)) {
+        $error = '⚠️ El apellido paterno debe comenzar con mayúscula y contener solo letras.';
+    }
+    elseif (!empty($apellido_materno) && strlen($apellido_materno) < 2) {
+        $error = '⚠️ El apellido materno debe tener al menos 2 caracteres.';
+    }
+    elseif (!empty($apellido_materno) && !preg_match('/^[A-ZÁÉÍÓÚÑ][a-záéíóúñ\s]+$/', $apellido_materno)) {
+        $error = '⚠️ El apellido materno debe comenzar con mayúscula y contener solo letras.';
+    }
+    elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = '⚠️ El correo electrónico no es válido (ej: usuario@dominio.com).';
+    }
+    elseif (!preg_match('/^\d{5,10}$/', $nit_ci) && $nit_ci !== '0') {
+        $error = '⚠️ El carnet debe contener SOLO números, entre 5 y 10 dígitos (ej: 14984198).';
+    }
+    elseif (!empty($telefono) && !preg_match('/^\+?\d{8,15}$/', $telefono)) {
+        $error = '⚠️ El teléfono debe ser solo números, 8 a 15 dígitos. Con código de país: +59177712345';
+    }
+    elseif ($action === 'create' && empty($password)) {
+        $error = '⚠️ La contraseña es obligatoria para nuevos usuarios.';
+    }
+    elseif (!empty($password)) {
+        if (strlen($password) < 8) {
+            $error = '⚠️ La contraseña debe tener al menos 8 caracteres.';
+        }
+        elseif (!preg_match('/[A-Z]/', $password)) {
+            $error = '⚠️ La contraseña debe contener al menos una MAYÚSCULA.';
+        }
+        elseif (!preg_match('/[a-z]/', $password)) {
+            $error = '⚠️ La contraseña debe contener al menos una minúscula.';
+        }
+        elseif (!preg_match('/\d/', $password)) {
+            $error = '⚠️ La contraseña debe contener al menos un NÚMERO.';
+        }
+        elseif (!preg_match('/[^A-Za-z0-9]/', $password)) {
+            $error = '⚠️ La contraseña debe contener al menos un SÍMBOLO (ej: @#$%&).';
+        }
+    }
+
+    if (empty($error)) {
         try {
             $pdo->beginTransaction();
 
             if ($action === 'create') {
-                if (empty($password)) throw new Exception('La contraseña es obligatoria para nuevos usuarios.');
                 $pass_hash = password_hash($password, PASSWORD_DEFAULT);
-                $otp = str_pad((string)rand(100000, 999999), 6, '0', STR_PAD_LEFT);
+                $otp = str_pad((string)random_int(100000, 999999), 6, '0', STR_PAD_LEFT);
 
                 // 📸 Procesar foto si se subió
                 $fotoPath = null;
                 if (!empty($_FILES['foto_perfil']['name'])) {
-                    $fotoPath = procesarFotoPerfil($_FILES['foto_perfil'], 0); // ID temporal, se actualiza después
+                    $fotoPath = procesarFotoPerfil($_FILES['foto_perfil'], 0);
                 }
 
                 // 1️⃣ INSERTAR EN USUARIOS
                 $stmt = $pdo->prepare("INSERT INTO usuarios (nombre_completo, email, telefono, direccion, persona_contacto, tipo, sucursal_id, password_hash, foto_perfil, estado, estado_sistema, codigo_verificacion, email_verificado, nit_ci, fecha_creacion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'activo', ?, 0, ?, NOW())");
-                $stmt->execute([$nombre, $email, $telefono, $direccion, $persona_contacto, $tipo, $sucursal_id, $pass_hash, $fotoPath, $estado, $otp, $nit_ci]);
+                $stmt->execute([$nombre_completo, $email, $telefono, $direccion, $persona_contacto, $tipo, $sucursal_id, $pass_hash, $fotoPath, $estado, $otp, $nit_ci]);
                 $usuario_id = (int)$pdo->lastInsertId();
 
                 // Si se subió foto, actualizar con el ID correcto
@@ -129,7 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['create', 'updat
                         $tipo_documento = 'Pasaporte';
                     }
                     $stmt_cliente = $pdo->prepare("INSERT INTO clientes (usuario_id, nombre_completo, documento, tipo_documento, telefono, razon_social, puntos_fidelidad, creado_en, actualizado_en) VALUES (?, ?, ?, ?, ?, NULL, 0, NOW(), NOW())");
-                    $stmt_cliente->execute([$usuario_id, $nombre, $nit_ci, $tipo_documento, $telefono]);
+                    $stmt_cliente->execute([$usuario_id, $nombre_completo, $nit_ci, $tipo_documento, $telefono]);
                 }
 
                 $success = "✅ Usuario creado correctamente.";
@@ -156,7 +215,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['create', 'updat
                     "nit_ci = ?",
                     "fecha_modificacion = NOW()"
                 ];
-                $params = [$nombre, $telefono, $direccion, $persona_contacto, $tipo, $sucursal_id, $estado, $nit_ci];
+                $params = [$nombre_completo, $telefono, $direccion, $persona_contacto, $tipo, $sucursal_id, $estado, $nit_ci];
 
                 // Agregar password si se proporcionó
                 if (!empty($password)) {
@@ -169,7 +228,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['create', 'updat
                     $updateFields[] = "email = ?";
                     $updateFields[] = "email_verificado = 0";
                     $updateFields[] = "codigo_verificacion = ?";
-                    $otp = str_pad((string)rand(100000, 999999), 6, '0', STR_PAD_LEFT);
+                    $otp = str_pad((string)random_int(100000, 999999), 6, '0', STR_PAD_LEFT);
                     $params[] = $email;
                     $params[] = $otp;
                 }
@@ -205,10 +264,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($action, ['create', 'updat
 
                     if ($clienteExistente) {
                         $pdo->prepare("UPDATE clientes SET nombre_completo=?, documento=?, tipo_documento=?, telefono=?, actualizado_en=NOW() WHERE usuario_id=?")
-                            ->execute([$nombre, $nit_ci, $tipo_documento, $telefono, $id]);
+                            ->execute([$nombre_completo, $nit_ci, $tipo_documento, $telefono, $id]);
                     } else {
                         $pdo->prepare("INSERT INTO clientes (usuario_id, nombre_completo, documento, tipo_documento, telefono, razon_social, puntos_fidelidad, creado_en, actualizado_en) VALUES (?, ?, ?, ?, ?, NULL, 0, NOW(), NOW())")
-                            ->execute([$id, $nombre, $nit_ci, $tipo_documento, $telefono]);
+                            ->execute([$id, $nombre_completo, $nit_ci, $tipo_documento, $telefono]);
                     }
                 } else {
                     if ($oldTipo === 'cliente') {
@@ -284,11 +343,9 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
         .badge-verificado{background:rgba(16,185,129,0.2);color:#34d399;border:1px solid rgba(16,185,129,0.4);}
         .badge-pendiente{background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.4);}
         
-        /* Avatar en tabla */
         .user-avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; border: 2px solid var(--border-light); }
         .user-avatar-placeholder { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 600; font-size: 0.9rem; }
         
-        /* ESTILOS MODALES OSCUROS */
         .modal-content { background-color: #1e293b !important; border: 1px solid rgba(255,255,255,0.1) !important; color: #f8fafc !important; border-radius: 16px !important; }
         .modal-header { background-color: rgba(15,23,42,0.6) !important; border-bottom: 1px solid rgba(255,255,255,0.1) !important; border-radius: 16px 16px 0 0 !important; }
         .modal-footer { background-color: rgba(15,23,42,0.4) !important; border-top: 1px solid rgba(255,255,255,0.1) !important; border-radius: 0 0 16px 16px !important; }
@@ -312,7 +369,6 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
         .modal-content .btn-glass { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: #fff; border-radius: 8px; }
         .modal-content .btn-glass:hover { background: rgba(255,255,255,0.15); color: #fff; }
         
-        /* 📸 Foto de perfil en modal */
         .foto-preview-container { text-align: center; margin-bottom: 1rem; }
         .foto-preview { width: 120px; height: 120px; border-radius: 50%; object-fit: cover; border: 3px solid var(--accent); margin: 0 auto 0.5rem; background: var(--bg-card); }
         .foto-placeholder { width: 120px; height: 120px; border-radius: 50%; background: var(--accent); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 2.5rem; margin: 0 auto 0.5rem; }
@@ -322,6 +378,12 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
         .foto-remove-btn { background: var(--danger); color: #fff; border: none; border-radius: 50%; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 1rem; margin-top: 0.5rem; }
         .foto-remove-btn:hover { background: #dc2626; }
         .foto-help { font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.5rem; }
+        
+        .password-requirements{font-size:0.75rem;color:var(--text-secondary);margin-top:5px;}
+        .password-requirements span{display:block;}
+        .password-requirements span.valid{color:var(--success);}
+        .error-msg{color:var(--danger);font-size:0.8rem;display:none;margin-top:5px;}
+        .is-invalid+.error-msg{display:block;}
     </style>
 </head>
 <body>
@@ -339,11 +401,11 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
     <!-- 🔍 Filtros y Búsqueda -->
     <div class="d-flex flex-wrap gap-2 mb-3 align-items-center">
         <form method="GET" class="d-flex gap-2 flex-grow-1 flex-wrap">
-            <input type="text" name="q" class="form-control" placeholder=" Buscar nombre o correo..." value="<?=e($search)?>" style="min-width:200px; flex-grow:1;">
+            <input type="text" name="q" class="form-control" placeholder="🔍 Buscar nombre o correo..." value="<?=e($search)?>" style="min-width:200px; flex-grow:1;">
             <select name="rol" class="form-select" style="width:140px;">
                 <option value="todos" <?= $filtro_rol=='todos'?'selected':'' ?>>Todos</option>
                 <option value="admin" <?= $filtro_rol=='admin'?'selected':'' ?>>👑 Admin</option>
-                <option value="vendedor" <?= $filtro_rol=='vendedor'?'selected':'' ?>> Vendedor</option>
+                <option value="vendedor" <?= $filtro_rol=='vendedor'?'selected':'' ?>>💼 Vendedor</option>
                 <option value="cliente" <?= $filtro_rol=='cliente'?'selected':'' ?>>👤 Cliente</option>
             </select>
             <button type="submit" class="btn btn-primary"><i class="bi bi-search"></i></button>
@@ -351,7 +413,7 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
         <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#userModal" onclick="openCreateModal()"><i class="bi bi-person-plus"></i> Nuevo Usuario</button>
     </div>
 
-    <!--  Tabla Responsiva -->
+    <!-- 📋 Tabla Responsiva -->
     <div class="card-glass p-0 overflow-hidden">
         <div class="table-responsive">
             <table class="table table-dark-custom table-hover mb-0">
@@ -386,7 +448,7 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
                         <?php if($u['email_verificado']): ?>
                             <span class="badge badge-verificado">✅ Verificado</span>
                         <?php else: ?>
-                            <span class="badge badge-pendiente"> Pendiente</span>
+                            <span class="badge badge-pendiente">⏳ Pendiente</span>
                             <a href="javascript:void(0)" class="btn btn-xs btn-link p-0 text-info" onclick="openOtpModal('<?=e($u['email'])?>', <?= $u['id'] ?>)">Verificar</a>
                         <?php endif; ?>
                     </td>
@@ -417,7 +479,7 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
             </div>
             
             <div class="modal-body">
-                <!--  Sección de Foto de Perfil -->
+                <!-- 📸 Sección de Foto de Perfil -->
                 <div class="foto-preview-container">
                     <div id="fotoPreviewContainer">
                         <div class="foto-placeholder" id="fotoPlaceholder">👤</div>
@@ -432,49 +494,67 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
                     <div class="foto-help">JPG/PNG/WebP • Máx 2MB</div>
                 </div>
                 
+                <!-- Nombre y apellidos en 3 campos separados -->
+                <div class="row g-3 mb-3">
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Nombre *</label>
+                        <input type="text" name="nombre" id="inpNombre" class="form-control" placeholder="Ej: Juan" minlength="2" required>
+                        <div class="error-msg">⚠️ El nombre debe comenzar con mayúscula y contener solo letras.</div>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Apellido Paterno *</label>
+                        <input type="text" name="apellido_paterno" id="inpApellidoPaterno" class="form-control" placeholder="Ej: Pérez" minlength="2" required>
+                        <div class="error-msg">⚠️ El apellido paterno debe comenzar con mayúscula y contener solo letras.</div>
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label">Apellido Materno</label>
+                        <input type="text" name="apellido_materno" id="inpApellidoMaterno" class="form-control" placeholder="Ej: García" minlength="2">
+                        <div class="error-msg">⚠️ El apellido materno debe comenzar con mayúscula y contener solo letras.</div>
+                    </div>
+                </div>
+                
                 <div class="row g-3">
                     <div class="col-12 col-md-6">
-                        <label class="form-label"> Nombre Completo *</label>
-                        <input type="text" name="nombre" id="inpNombre" class="form-control" required>
-                    </div>
-                    <div class="col-12 col-md-6">
                         <label class="form-label">📧 Correo Electrónico *</label>
-                        <input type="email" name="email" id="inpEmail" class="form-control" required>
+                        <input type="email" name="email" id="inpEmail" class="form-control" placeholder="tu@email.com" required>
+                        <div class="error-msg">⚠️ Debe ser un correo válido.</div>
                     </div>
                     <div class="col-12 col-md-6">
                         <label class="form-label">🆔 NIT / CI / Pasaporte *</label>
-                        <input type="text" name="nit_ci" id="inpNitCi" class="form-control" placeholder="Ej: 1234567 o 0" required>
+                        <input type="text" name="nit_ci" id="inpNitCi" class="form-control" placeholder="Ej: 14984198" maxlength="10" pattern="\d{5,10}" inputmode="numeric" required>
                         <small class="text-secondary">Necesario para facturación electrónica</small>
+                        <div class="error-msg">⚠️ Solo números, entre 5 y 10 dígitos.</div>
                     </div>
                     <div class="col-12 col-md-6">
-                        <label class="form-label"> Teléfono</label>
-                        <input type="tel" name="telefono" id="inpTelefono" class="form-control" placeholder="+591 7XX XXX XX">
+                        <label class="form-label">📱 Teléfono</label>
+                        <input type="tel" name="telefono" id="inpTelefono" class="form-control" placeholder="Ej: +59177712345" maxlength="15" pattern="\+?\d{8,15}" inputmode="tel">
+                        <div class="error-msg">⚠️ Solo números, 8-15 dígitos. Con código: +59177712345</div>
                     </div>
                     <div class="col-12 col-md-6">
-                        <label class="form-label"> Persona de Contacto</label>
+                        <label class="form-label">👤 Persona de Contacto</label>
                         <input type="text" name="persona_contacto" id="inpPersona" class="form-control">
                     </div>
                     <div class="col-12">
-                        <label class="form-label"> Dirección</label>
+                        <label class="form-label">📍 Dirección</label>
                         <textarea name="direccion" id="inpDireccion" class="form-control" rows="2"></textarea>
                     </div>
                     <div class="col-12 col-md-4">
                         <label class="form-label">🔐 Rol / Tipo *</label>
                         <select name="tipo" id="inpTipo" class="form-select" required>
-                            <option value="cliente"> Cliente</option>
-                            <option value="vendedor"> Vendedor</option>
-                            <option value="admin"> Administrador</option>
+                            <option value="cliente">👤 Cliente</option>
+                            <option value="vendedor">💼 Vendedor</option>
+                            <option value="admin">👑 Administrador</option>
                         </select>
                     </div>
                     <div class="col-12 col-md-4">
-                        <label class="form-label"> Sucursal Asignada</label>
+                        <label class="form-label">🏢 Sucursal Asignada</label>
                         <select name="sucursal_id" id="inpSucursal" class="form-select">
                             <option value="0">Sin asignar</option>
                             <?php foreach($sucursales as $s): ?><option value="<?= $s['id'] ?>"><?= e($s['nombre']) ?></option><?php endforeach; ?>
                         </select>
                     </div>
                     <div class="col-12 col-md-4">
-                        <label class="form-label"> Estado</label>
+                        <label class="form-label">⚙️ Estado</label>
                         <select name="estado" id="inpEstado" class="form-select">
                             <option value="activo">✅ Activo</option>
                             <option value="pendiente">⏳ Pendiente</option>
@@ -483,8 +563,16 @@ $sucursales = $pdo->query("SELECT id, nombre FROM sucursales WHERE estado='activ
                     </div>
                     <div class="col-12">
                         <hr>
-                        <label class="form-label">🔒 <?= isset($_GET['id']) ? 'Nueva Contraseña (dejar vacío para mantener)' : 'Contraseña' ?></label>
-                        <input type="password" name="password" id="inpPassword" class="form-control" <?= !isset($_GET['id']) ? 'required' : '' ?>>
+                        <label class="form-label">🔒 <span id="lblPassword">Contraseña</span></label>
+                        <input type="password" name="password" id="inpPassword" class="form-control" placeholder="Mínimo 8 caracteres" minlength="8">
+                        <div class="password-requirements">
+                            <span id="req-length">⚪ Mínimo 8 caracteres</span>
+                            <span id="req-upper">⚪ Una MAYÚSCULA</span>
+                            <span id="req-lower">⚪ Una minúscula</span>
+                            <span id="req-number">⚪ Un número</span>
+                            <span id="req-symbol">⚪ Un símbolo (@#$%&)</span>
+                        </div>
+                        <div class="error-msg">⚠️ La contraseña no cumple los requisitos.</div>
                     </div>
                 </div>
             </div>
@@ -541,12 +629,56 @@ function removeFoto() {
     btnRemoveFoto.style.display = 'none';
 }
 
+// Validación de contraseña en tiempo real
+const passwordInput = document.getElementById('inpPassword');
+passwordInput.addEventListener('input', function() {
+    const val = this.value;
+    document.getElementById('req-length').className = val.length >= 8 ? 'valid' : '';
+    document.getElementById('req-length').textContent = (val.length >= 8 ? '✅' : '⚪') + ' Mínimo 8 caracteres';
+    document.getElementById('req-upper').className = /[A-Z]/.test(val) ? 'valid' : '';
+    document.getElementById('req-upper').textContent = (/[A-Z]/.test(val) ? '✅' : '⚪') + ' Una MAYÚSCULA';
+    document.getElementById('req-lower').className = /[a-z]/.test(val) ? 'valid' : '';
+    document.getElementById('req-lower').textContent = (/[a-z]/.test(val) ? '✅' : '⚪') + ' Una minúscula';
+    document.getElementById('req-number').className = /\d/.test(val) ? 'valid' : '';
+    document.getElementById('req-number').textContent = (/\d/.test(val) ? '✅' : '⚪') + ' Un número';
+    document.getElementById('req-symbol').className = /[^A-Za-z0-9]/.test(val) ? 'valid' : '';
+    document.getElementById('req-symbol').textContent = (/[^A-Za-z0-9]/.test(val) ? '✅' : '⚪') + ' Un símbolo (@#$%&)';
+});
+
+// Auto-capitalizar primera letra mientras escribe
+['inpNombre', 'inpApellidoPaterno', 'inpApellidoMaterno'].forEach(id => {
+    const input = document.getElementById(id);
+    if (input) {
+        input.addEventListener('input', function() {
+            this.value = this.value.replace(/\b\w/g, l => l.toUpperCase());
+        });
+    }
+});
+
+// Filtros para carnet y teléfono
+const nitCiInput = document.getElementById('inpNitCi');
+const telefonoInput = document.getElementById('inpTelefono');
+
+nitCiInput.addEventListener('input', function() {
+    this.value = this.value.replace(/\D/g, '');
+});
+
+telefonoInput.addEventListener('input', function() {
+    if(this.value.length === 0 || this.value[0] !== '+') {
+        this.value = this.value.replace(/\D/g, '');
+    } else {
+        this.value = '+' + this.value.substring(1).replace(/\D/g, '');
+    }
+});
+
 // Funciones del modal
 function openCreateModal() {
     document.getElementById('formAction').value = 'create';
     document.getElementById('modalTitle').innerHTML = '<i class="bi bi-person-plus-fill me-2 text-info"></i>Nuevo Usuario';
     document.getElementById('formId').value = '';
     document.getElementById('inpNombre').value = '';
+    document.getElementById('inpApellidoPaterno').value = '';
+    document.getElementById('inpApellidoMaterno').value = '';
     document.getElementById('inpEmail').value = '';
     document.getElementById('inpNitCi').value = '';
     document.getElementById('inpTelefono').value = '';
@@ -557,14 +689,22 @@ function openCreateModal() {
     document.getElementById('inpEstado').value = 'activo';
     document.getElementById('inpPassword').value = '';
     document.getElementById('inpPassword').required = true;
-    removeFoto(); // Reset foto
+    document.getElementById('lblPassword').textContent = 'Contraseña *';
+    removeFoto();
 }
 
 function openEditModal(user) {
     document.getElementById('formAction').value = 'update';
     document.getElementById('modalTitle').innerHTML = '<i class="bi bi-pencil-square me-2 text-warning"></i>Editar Usuario #' + user.id;
     document.getElementById('formId').value = user.id;
-    document.getElementById('inpNombre').value = user.nombre_completo || '';
+    
+    // Dividir nombre_completo en 3 campos
+    const nombreCompleto = user.nombre_completo || '';
+    const partes = nombreCompleto.split(' ');
+    document.getElementById('inpNombre').value = partes[0] || '';
+    document.getElementById('inpApellidoPaterno').value = partes[1] || '';
+    document.getElementById('inpApellidoMaterno').value = partes.slice(2).join(' ') || '';
+    
     document.getElementById('inpEmail').value = user.email;
     document.getElementById('inpNitCi').value = user.nit_ci || '0';
     document.getElementById('inpTelefono').value = user.telefono || '';
@@ -575,6 +715,7 @@ function openEditModal(user) {
     document.getElementById('inpEstado').value = user.estado;
     document.getElementById('inpPassword').value = '';
     document.getElementById('inpPassword').required = false;
+    document.getElementById('lblPassword').textContent = 'Nueva Contraseña (dejar vacío para mantener)';
     
     // 📸 Cargar foto existente si tiene
     if (user.foto_perfil) {

@@ -2,6 +2,7 @@
     "name": "jhuntitu/tienda",
     "require": {
         "google/apiclient": "^2.0",
-        "facebook/graph-sdk": "^5.0"
+        "facebook/graph-sdk": "^5.0",
+        "phpmailer/phpmailer": "^7.5"
     }
 }
